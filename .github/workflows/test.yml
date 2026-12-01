@@ -1,0 +1,236 @@
+name: FUNDA tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      mobile: ${{ steps.filter.outputs.mobile }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            mobile:
+              - 'frontend/**'
+              - 'backend/src/scripts/**'
+              - 'backend/src/types.ts'
+              - 'backend/prisma/**'
+              - 'backend/package.json'
+              - 'backend/package-lock.json'
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: funda_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/funda_test?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/funda_test?schema=public
+      FUNDA_DATABASE_BRANCH: test
+      JWT_SECRET: test-only-secret
+      ADMIN_EMAIL: admin@example.com
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install backend
+        run: npm ci
+        working-directory: backend
+      - name: Generate Prisma client
+        run: npm run db:generate
+        working-directory: backend
+      - name: Check migration encoding
+        run: npm run db:check-migrations
+        working-directory: backend
+      - name: Apply migrations
+        run: npm run db:migrate:deploy
+        working-directory: backend
+      - name: Backend type check
+        run: npm run typecheck
+        working-directory: backend
+      - name: Backend unit tests
+        run: npm run test:unit
+        working-directory: backend
+      - name: Backend API tests
+        run: npm run test:api
+        working-directory: backend
+      - name: Backend build
+        run: npm run build
+        working-directory: backend
+
+      - name: Install frontend
+        run: npm ci
+        working-directory: frontend
+      - name: Frontend type check
+        run: npm run typecheck
+        working-directory: frontend
+      - name: Frontend tests
+        run: npm test
+        working-directory: frontend
+      - name: Frontend build
+        run: npm run build
+        working-directory: frontend
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Playwright smoke tests
+        run: npx playwright test --project=smoke-chromium
+        working-directory: frontend
+
+  mobile:
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: funda_e2e_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/funda_e2e_test?schema=public
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/funda_e2e_test?schema=public
+      FUNDA_DATABASE_BRANCH: test
+      NODE_ENV: test
+      JWT_SECRET: test-only-secret
+      ADMIN_EMAIL: admin@example.com
+      PORT: 3001
+      ALLOWED_ORIGINS: http://127.0.0.1:5173
+      FRONTEND_URL: http://127.0.0.1:5173
+      E2E_ADMIN_PASSWORD: ${{ secrets.E2E_ADMIN_PASSWORD }}
+      E2E_LEARNER_PASSWORD: ${{ secrets.E2E_LEARNER_PASSWORD }}
+      E2E_PARENT_PASSWORD: ${{ secrets.E2E_PARENT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            backend/node_modules
+            frontend/node_modules
+          key: ${{ runner.os }}-npm-mobile-${{ hashFiles('backend/package-lock.json', 'frontend/package-lock.json') }}
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('frontend/package-lock.json') }}
+      - name: Install backend
+        run: npm ci
+        working-directory: backend
+      - name: Generate Prisma client
+        run: npm run db:generate
+        working-directory: backend
+      - name: Check migration encoding
+        run: npm run db:check-migrations
+        working-directory: backend
+      - name: Backend type check
+        run: npm run typecheck
+        working-directory: backend
+      - name: Backend build
+        run: npm run build
+        working-directory: backend
+      - name: Install frontend
+        run: npm ci
+        working-directory: frontend
+      - name: Frontend type check
+        run: npm run typecheck
+        working-directory: frontend
+      - name: Frontend lint
+        run: npm run lint
+        working-directory: frontend
+      - name: Frontend unit tests
+        run: npm test -- --maxWorkers=1
+        working-directory: frontend
+      - name: Frontend production build
+        run: npm run build
+        working-directory: frontend
+      - name: Install Chromium and WebKit
+        run: npx playwright install --with-deps chromium webkit
+        working-directory: frontend
+      - name: Apply test migrations
+        run: npm run db:migrate:deploy
+        working-directory: backend
+      - name: Seed E2E fixtures
+        run: npm run db:seed:e2e
+        working-directory: backend
+      - name: Start API
+        run: |
+          npm run start:test > /tmp/funda-api.log 2>&1 &
+          echo $! > /tmp/funda-api.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail http://127.0.0.1:3001/health; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/funda-api.log
+          exit 1
+        working-directory: backend
+      - name: Run full Playwright matrix
+        run: npx playwright test
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_USE_PREVIEW: 'true'
+          CI: 'true'
+      - name: Start production preview for Lighthouse
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 5173 > /tmp/funda-preview.log 2>&1 &
+          echo $! > /tmp/funda-preview.pid
+          for attempt in $(seq 1 30); do
+            if curl --fail http://127.0.0.1:5173/login; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/funda-preview.log
+          exit 1
+        working-directory: frontend
+      - name: Run Lighthouse CI
+        run: |
+          export CHROME_PATH="$(node -e "process.stdout.write(require('playwright').chromium.executablePath())")"
+          npm run test:lighthouse
+        working-directory: frontend
+      - name: Summarize Lighthouse metrics and bundle size
+        run: node scripts/summarize-lighthouse.cjs
+        working-directory: frontend
+      - name: Upload mobile, Playwright, and Lighthouse artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-test-artifacts
+          path: |
+            frontend/artifacts/
+            frontend/test-results/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,550 @@
+// Prisma schema for Funda After-School Programme
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────
+
+enum UserRole {
+  LEARNER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum AccountType {
+  PARENT_GUARDIAN
+  LEARNER
+}
+
+enum ProgrammeType {
+  SUBJECT_UPGRADING
+  BOARDING
+  AFTER_SCHOOL
+}
+
+enum ProgrammeStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum RegistrationStatus {
+  DRAFT
+  REGISTRATION_FEE_PENDING
+  REGISTRATION_FEE_SUBMITTED
+  REGISTERED
+  PACKAGE_PAYMENT_PENDING
+  PACKAGE_PAYMENT_SUBMITTED
+  SUBMITTED
+  UNDER_REVIEW
+  ACCEPTED
+  DECLINED
+  PENDING_PAYMENT
+  PAYMENT_UNDER_VERIFICATION
+  PAYMENT_REJECTED
+  CONFIRMED
+  REJECTED
+  CANCELLED
+}
+
+enum AccommodationType {
+  BOYS_BOARDING
+  GIRLS_BOARDING
+}
+
+enum PaymentStatus {
+  NOT_PAID
+  PROOF_SUBMITTED
+  UNDER_VERIFICATION
+  PAYMENT_CONFIRMED
+  PROOF_REJECTED
+}
+
+enum PaymentType {
+  REGISTRATION_FEE
+  PACKAGE
+}
+
+enum NotificationType {
+  ACCOUNT_CREATED
+  REGISTRATION_SUBMITTED
+  PAYMENT_INSTRUCTIONS
+  PROOF_RECEIVED
+  PAYMENT_CONFIRMED
+  PAYMENT_REJECTED
+  REGISTRATION_ACCEPTED
+  REGISTRATION_DECLINED
+  ANNOUNCEMENT
+  COURSEWARE_AVAILABLE
+  GENERAL
+}
+
+enum CoursewareType {
+  PDF
+  IMAGE
+  VIDEO
+  DOCUMENT
+  OTHER
+}
+
+// ─────────────────────────────────────────────
+// User & Identity
+// ─────────────────────────────────────────────
+
+model User {
+  id              String        @id @default(uuid())
+  fullName        String
+  email           String        @unique
+  mobileNumber    String?
+  residentialAddress String?
+  dateOfBirth     DateTime?
+  passwordHash    String?
+  role            UserRole      @default(LEARNER)
+  accountType      AccountType   @default(PARENT_GUARDIAN)
+  accountStatus   AccountStatus @default(ACTIVE)
+  consentGiven    Boolean       @default(false)
+  consentGivenAt  DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  identities      UserIdentity[]
+  learners        Learner[]
+  passwordResets  PasswordReset[]
+  notifications   Notification[]
+  auditLogs       AuditLog[]      @relation("AuditPerformedBy")
+  uploadedProofs  PaymentProof[]  @relation("UploadedBy")
+  reviewedProofs  PaymentProof[]  @relation("ReviewedBy")
+  reviewedPayments Payment[]     @relation("ReviewedByAdmin")
+  coursewareUploads Courseware[] @relation("CoursewareUploadedBy")
+  sessions        Session[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model Session {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model UserIdentity {
+  id           String   @id @default(uuid())
+  userId       String
+  provider     String   // "google"
+  providerSub  String   // Google subject identifier
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerSub])
+  @@index([userId])
+}
+
+model PasswordReset {
+  id        String   @id @default(uuid())
+  userId    String
+  token     String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([userId])
+}
+
+// ─────────────────────────────────────────────
+// Academic Structure
+// ─────────────────────────────────────────────
+
+model Grade {
+  id          String   @id @default(uuid())
+  name        String   @unique  // "Grade 10", "Grade 11", "Grade 12"
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  learners          Learner[]
+  programmeGrades   ProgrammeGrade[]
+}
+
+model Subject {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  fee         Decimal? @db.Decimal(10, 2)
+  code        String?  @unique
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  programmeSubjects  ProgrammeSubject[]
+  registrationSubjects RegistrationSubject[]
+  courseware Courseware[]
+}
+
+// ─────────────────────────────────────────────
+// Programme
+// ─────────────────────────────────────────────
+
+model Programme {
+  id               String          @id @default(uuid())
+  name             String
+  description      String?
+  duration         String?
+  eligibilityRequirements String?
+  type             ProgrammeType
+  fee              Decimal         @db.Decimal(10, 2)
+  billingFrequency String          @default("MONTHLY")
+  registrationFee  Decimal?        @db.Decimal(10, 2)
+  paymentDeadline  DateTime?
+  startDate        DateTime?
+  endDate          DateTime?
+  intakeName       String?         // e.g. "2025 Term 1"
+  academicYear     String?
+  requiresSubjectSelection Boolean @default(true)
+  boardingRequired Boolean @default(false)
+  status           ProgrammeStatus @default(ACTIVE)
+  maxLearners      Int?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  grades        ProgrammeGrade[]
+  subjects      ProgrammeSubject[]
+  registrations Registration[]
+  courseware    Courseware[]
+}
+
+model ProgrammeGrade {
+  id          String @id @default(uuid())
+  programmeId String
+  gradeId     String
+
+  programme Programme @relation(fields: [programmeId], references: [id], onDelete: Cascade)
+  grade     Grade     @relation(fields: [gradeId], references: [id], onDelete: Cascade)
+
+  @@unique([programmeId, gradeId])
+}
+
+model ProgrammeSubject {
+  id          String @id @default(uuid())
+  programmeId String
+  subjectId   String
+
+  programme Programme @relation(fields: [programmeId], references: [id], onDelete: Cascade)
+  subject   Subject   @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+
+  @@unique([programmeId, subjectId])
+}
+
+// ─────────────────────────────────────────────
+// Learner
+// ─────────────────────────────────────────────
+
+model Learner {
+  id               String   @id @default(uuid())
+  userId           String
+  fullName         String
+  dateOfBirth      DateTime?
+  gender           String?
+  contactNumber    String?
+  residentialAddress String?
+  academicYear     String?
+  gradeId          String?
+  schoolName       String?
+  relationship     String?  // "parent", "guardian", "self"
+  relationshipOther String?
+  emergencyContact String?
+  emergencyContactName String?
+  emergencyContactNumber String?
+  alternativeEmergencyContactNumber String?
+  parentName       String?
+  parentPhone      String?
+  parentAlternativePhone String?
+  parentEmail      String?
+  parentAddress    String?
+  notes            String?
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  grade         Grade?         @relation(fields: [gradeId], references: [id])
+  registrations Registration[]
+  nextOfKin     NextOfKin?
+
+  @@index([userId])
+}
+
+// ─────────────────────────────────────────────
+// Registration
+// ─────────────────────────────────────────────
+
+model Registration {
+  id                 String             @id @default(uuid())
+  referenceNumber    String             @unique
+  learnerId          String
+  programmeId        String
+  academicYear       String?
+  intakeName         String?
+  programmeNameSnapshot String?
+  accountHolderRoleSnapshot String?
+  status             RegistrationStatus @default(DRAFT)
+  adminFeedback      String?
+  rejectionReason    String?
+  rejectedById       String?
+  rejectedAt         DateTime?
+  accommodation      AccommodationType?
+  accommodationOverride Boolean @default(false)
+  resultsDocumentId  String?
+  programmeFeeSnapshot Decimal? @db.Decimal(10, 2)
+  registrationFeeSnapshot Decimal? @db.Decimal(10, 2)
+  discountAmountSnapshot Decimal? @db.Decimal(10, 2)
+  totalAmountSnapshot Decimal? @db.Decimal(10, 2)
+  registrationFeeCents Int?
+  submittedAt        DateTime?
+  reviewedAt         DateTime?
+  decidedAt          DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  learner   Learner   @relation(fields: [learnerId], references: [id], onDelete: Restrict)
+  programme Programme @relation(fields: [programmeId], references: [id])
+
+  subjects  RegistrationSubject[]
+  payments  Payment[]
+  proofs    PaymentProof[]
+  resultsDocument ResultsDocument?
+
+  @@index([learnerId])
+  @@index([programmeId])
+  @@index([referenceNumber])
+  @@index([status])
+}
+
+model ResultsDocument {
+  id              String   @id @default(uuid())
+  registrationId  String   @unique
+  storedFilename  String
+  originalName    String
+  mimeType        String
+  fileSizeBytes   Int
+  uploadedById    String
+  reviewStatus    String   @default("PENDING_REVIEW")
+  reviewFeedback  String?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+
+  @@index([uploadedById])
+}
+
+model RegistrationSubject {
+  id             String @id @default(uuid())
+  registrationId String
+  subjectId      String
+  subjectNameSnapshot String?
+  unitPriceSnapshot Decimal? @db.Decimal(10, 2)
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  subject      Subject      @relation(fields: [subjectId], references: [id])
+
+  @@unique([registrationId, subjectId])
+}
+
+// ─────────────────────────────────────────────
+// Payment
+// ─────────────────────────────────────────────
+
+model Payment {
+  id               String        @id @default(uuid())
+  registrationId   String
+  ownerId          String?
+  type             PaymentType   @default(PACKAGE)
+  amountCents      Int?
+  amountDue        Decimal       @db.Decimal(10, 2)
+  amountClaimed    Decimal?      @db.Decimal(10, 2)
+  amountClaimedCents Int?
+  transferDate     DateTime?
+  paymentReference String?
+  status           PaymentStatus @default(NOT_PAID)
+  confirmedAt      DateTime?
+  submittedAt      DateTime?
+  verifiedAt       DateTime?
+  rejectionReason String?
+  reviewedById     String?
+  reviewNote       String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  registration Registration  @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  reviewedBy   User?         @relation("ReviewedByAdmin", fields: [reviewedById], references: [id])
+  proofs       PaymentProof[]
+
+  @@index([registrationId])
+  @@index([status])
+}
+
+model PaymentProof {
+  id              String        @id @default(uuid())
+  registrationId  String
+  paymentId       String?
+  storedFilename  String        // server-generated safe filename
+  originalName    String        // original upload name (sanitised)
+  mimeType        String
+  fileSizeBytes   Int
+  payerName       String
+  amountClaimed   Decimal       @db.Decimal(10, 2)
+  amountClaimedCents Int?
+  transferDate    DateTime
+  uploadedById    String
+  status          PaymentStatus @default(PROOF_SUBMITTED)
+  rejectionReason String?
+  notes           String?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime      @default(now())
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  payment      Payment?     @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  uploadedBy   User         @relation("UploadedBy", fields: [uploadedById], references: [id])
+  reviewedBy   User?        @relation("ReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([registrationId])
+  @@index([paymentId])
+  @@index([status])
+}
+
+model NextOfKin {
+  id                 String   @id @default(uuid())
+  learnerId          String   @unique
+  fullName           String
+  relationship       String
+  contactNumber      String
+  alternateNumber    String?
+  email              String?
+  residentialAddress String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  learner Learner @relation(fields: [learnerId], references: [id], onDelete: Cascade)
+}
+
+model Courseware {
+  id               String        @id @default(uuid())
+  title            String
+  description      String?
+  type             CoursewareType
+  storedFilename   String
+  originalName     String
+  mimeType         String
+  fileSizeBytes    Int
+  isActive         Boolean       @default(true)
+  programmeId      String
+  subjectId        String
+  uploadedById     String
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  programme Programme @relation(fields: [programmeId], references: [id])
+  subject   Subject   @relation(fields: [subjectId], references: [id])
+  uploadedBy User     @relation("CoursewareUploadedBy", fields: [uploadedById], references: [id])
+
+  @@index([programmeId, subjectId, isActive])
+}
+
+// ─────────────────────────────────────────────
+// Bank Details
+// ─────────────────────────────────────────────
+
+model BankDetails {
+  id                      String   @id @default(uuid())
+  bankName                String
+  accountHolder           String
+  accountNumber           String
+  accountType             String
+  branchCode              String?
+  paymentReferenceFormat  String?
+  additionalInstructions  String?
+  isActive                Boolean  @default(true)
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+  createdById             String?
+  updatedById             String?
+}
+
+// ─────────────────────────────────────────────
+// Notifications
+// ─────────────────────────────────────────────
+
+model Notification {
+  id         String           @id @default(uuid())
+  userId     String
+  audience   String           @default("ADMIN")
+  type       NotificationType @default(GENERAL)
+  title      String
+  message    String
+  isRead     Boolean          @default(false)
+  readAt     DateTime?
+  relatedId  String?          // e.g. registrationId or paymentId
+  link       String?
+  entityType String?
+  entityId   String?
+  dedupeKey  String?
+  createdAt  DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isRead])
+  @@unique([dedupeKey])
+}
+
+// ─────────────────────────────────────────────
+// Audit Log
+// ─────────────────────────────────────────────
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  performedById String?
+  action       String   // e.g. "PAYMENT_CONFIRMED", "BANK_DETAILS_UPDATED"
+  entityType   String?  // e.g. "Payment", "Registration"
+  entityId     String?
+  details      Json?
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  performedBy User? @relation("AuditPerformedBy", fields: [performedById], references: [id])
+
+  @@index([performedById])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
